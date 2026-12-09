@@ -6,9 +6,9 @@ import { getServerEnv } from "@marketingpulse/config";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const checks: { database: "ok" | "error"; redis: "ok" | "error" } = {
+  const checks: { database: "ok" | "error"; redis: "ok" | "inline" | "error" } = {
     database: "error",
-    redis: "error",
+    redis: "inline",
   };
 
   try {
@@ -21,10 +21,13 @@ export async function GET() {
   let redis: ReturnType<typeof createRedisConnection> | null = null;
   try {
     const env = getServerEnv();
-    redis = createRedisConnection(env.REDIS_URL);
-    const pong = await redis.ping();
-    if (pong === "PONG") {
-      checks.redis = "ok";
+    if (env.REDIS_URL && env.RUN_JOBS_INLINE !== "true") {
+      checks.redis = "error";
+      redis = createRedisConnection(env.REDIS_URL);
+      const pong = await redis.ping();
+      if (pong === "PONG") {
+        checks.redis = "ok";
+      }
     }
   } catch {
     checks.redis = "error";
@@ -34,7 +37,7 @@ export async function GET() {
     }
   }
 
-  const healthy = checks.database === "ok" && checks.redis === "ok";
+  const healthy = checks.database === "ok" && checks.redis !== "error";
   return NextResponse.json(
     {
       success: healthy,

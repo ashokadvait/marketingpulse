@@ -34,6 +34,9 @@ async function main() {
   await prisma.$queryRaw`SELECT 1`;
   logger.info("PostgreSQL connection verified");
 
+  if (!env.REDIS_URL) {
+    throw new Error("REDIS_URL is required to run the standalone BullMQ worker");
+  }
   const connection = createRedisConnection(env.REDIS_URL);
   const pong = await connection.ping();
   if (pong !== "PONG") {
