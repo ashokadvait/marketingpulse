@@ -1,0 +1,477 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum OrganizationRole {
+  OWNER
+  ADMIN
+  MARKETING_MANAGER
+  ANALYST
+  CLIENT_VIEWER
+}
+
+enum Provider {
+  GA4
+  GSC
+  GOOGLE_ADS
+  GOOGLE_BUSINESS
+}
+
+enum ConnectionStatus {
+  PENDING
+  CONNECTED
+  REAUTH_REQUIRED
+  ERROR
+  DISCONNECTED
+}
+
+enum ReportStatus {
+  QUEUED
+  COLLECTING
+  PROCESSING
+  GENERATING
+  READY
+  SENDING
+  SENT
+  PARTIAL
+  FAILED
+  CANCELLED
+}
+
+enum TaskStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+  SKIPPED
+}
+
+enum ReportFrequency {
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  CUSTOM
+}
+
+enum DeliveryStatus {
+  PENDING
+  SUBMITTED
+  DELIVERED
+  BOUNCED
+  COMPLAINED
+  FAILED
+}
+
+// ---------------------------------------------------------------------------
+// Platform Settings (Encrypted in DB — no GCP keys needed in .env)
+// ---------------------------------------------------------------------------
+
+model PlatformSetting {
+  key            String   @id
+  encryptedValue String
+  description    String?
+  updatedBy      String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+// ---------------------------------------------------------------------------
+// Identity & Authentication (Better Auth compatible)
+// ---------------------------------------------------------------------------
+
+model User {
+  id              String               @id @default(cuid())
+  name            String
+  email           String               @unique
+  emailVerified   Boolean              @default(false)
+  image           String?
+  isPlatformAdmin Boolean              @default(false)
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  sessions    Session[]
+  accounts    Account[]
+  memberships OrganizationMember[]
+  sentInvites OrganizationInvite[] @relation("InvitedByUser")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Account {
+  id                    String    @id @default(cuid())
+  accountId             String
+  providerId            String
+  userId                String
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Verification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Tenancy: Organizations, Memberships, Invites, Websites & Audit Logs
+// ---------------------------------------------------------------------------
+
+model Organization {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  logoUrl     String?
+  brandConfig Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  members          OrganizationMember[]
+  invites          OrganizationInvite[]
+  websites         Website[]
+  oauthConnections OAuthConnection[]
+  oauthStates      OAuthState[]
+  templates        ReportTemplate[]
+  auditLogs        AuditLog[]
+}
+
+model OrganizationMember {
+  id             String           @id @default(cuid())
+  organizationId String
+  userId         String
+  role           OrganizationRole @default(ANALYST)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+}
+
+model OrganizationInvite {
+  id              String           @id @default(cuid())
+  organizationId  String
+  email           String
+  role            OrganizationRole @default(ANALYST)
+  tokenHash       String           @unique
+  invitedByUserId String
+  expiresAt       DateTime
+  acceptedAt      DateTime?
+  createdAt       DateTime         @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  invitedBy    User         @relation("InvitedByUser", fields: [invitedByUserId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, email])
+}
+
+model Website {
+  id                String   @id @default(cuid())
+  organizationId    String
+  name              String
+  domain            String
+  timezone          String   @default("Asia/Kolkata")
+  reportingCurrency String   @default("INR")
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  integrations Integration[]
+  schedules    ReportSchedule[]
+  reportRuns   ReportRun[]
+
+  @@unique([organizationId, domain])
+  @@index([organizationId])
+}
+
+// ---------------------------------------------------------------------------
+// Google OAuth & Provider Integrations (Single Agency Login -> Many Websites)
+// ---------------------------------------------------------------------------
+
+model OAuthState {
+  id             String   @id @default(cuid())
+  state          String   @unique
+  codeVerifier   String
+  organizationId String
+  userId         String
+  scopes         String[]
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+}
+
+model OAuthConnection {
+  id                    String           @id @default(cuid())
+  organizationId        String
+  provider              String           @default("GOOGLE")
+  accountEmail          String?
+  encryptedRefreshToken String
+  encryptedAccessToken  String?
+  accessTokenExpiresAt  DateTime?
+  grantedScopes         String[]
+  status                ConnectionStatus @default(CONNECTED)
+  connectedAt           DateTime         @default(now())
+  lastRefreshedAt       DateTime?
+  lastError             String?
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  integrations Integration[]
+
+  @@index([organizationId, status])
+}
+
+model Integration {
+  id                String           @id @default(cuid())
+  websiteId         String
+  oauthConnectionId String
+  provider          Provider
+  status            ConnectionStatus @default(PENDING)
+  settings          Json?
+  lastSyncAt        DateTime?
+  lastError         String?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  website         Website             @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+  oauthConnection OAuthConnection     @relation(fields: [oauthConnectionId], references: [id], onDelete: Cascade)
+  resources       ConnectedResource[]
+
+  @@index([websiteId, provider])
+  @@index([oauthConnectionId])
+}
+
+model ConnectedResource {
+  id            String   @id @default(cuid())
+  integrationId String
+  externalId    String
+  name          String
+  resourceType  String
+  metadata      Json?
+  selected      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  integration Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  @@unique([integrationId, externalId])
+}
+
+// ---------------------------------------------------------------------------
+// Reporting, Metrics, Schedules, Sharing & Delivery
+// ---------------------------------------------------------------------------
+
+model ReportTemplate {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  version        Int      @default(1)
+  sections       Json
+  theme          Json?
+  isDefault      Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  schedules    ReportSchedule[]
+  reportRuns   ReportRun[]
+
+  @@unique([organizationId, name, version])
+}
+
+model ReportSchedule {
+  id                 String          @id @default(cuid())
+  websiteId          String
+  templateId         String
+  name               String
+  frequency          ReportFrequency
+  cronExpression     String?
+  timezone           String          @default("Asia/Kolkata")
+  recipients         String[]
+  enabled            Boolean         @default(true)
+  completenessPolicy Json?
+  nextRunAt          DateTime?
+  lastRunAt          DateTime?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  website    Website        @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+  template   ReportTemplate @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  reportRuns ReportRun[]
+
+  @@index([enabled, nextRunAt])
+}
+
+model ReportRun {
+  id                 String       @id @default(cuid())
+  websiteId          String
+  templateId         String
+  scheduleId         String?
+  idempotencyKey     String       @unique
+  status             ReportStatus @default(QUEUED)
+  deliveryMode       String       @default("PREVIEW")
+  periodStart        DateTime     @db.Date
+  periodEnd          DateTime     @db.Date
+  comparisonStart    DateTime?    @db.Date
+  comparisonEnd      DateTime?    @db.Date
+  trendMonths        Int          @default(3)
+  timezone           String       @default("Asia/Kolkata")
+  calculationVersion String       @default("1.0.0")
+  triggeredBy        String?
+  manualInput        Json?
+  warnings           Json?
+  error              String?
+  startedAt          DateTime?
+  completedAt        DateTime?
+  createdAt          DateTime     @default(now())
+
+  website    Website         @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+  template   ReportTemplate  @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  schedule   ReportSchedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
+  tasks      ReportRunTask[]
+  metrics    MetricSnapshot[]
+  report     Report?
+  deliveries EmailDelivery[]
+
+  @@index([websiteId, periodStart, periodEnd])
+  @@index([status, createdAt])
+}
+
+model ReportRunTask {
+  id            String     @id @default(cuid())
+  reportRunId   String
+  provider      Provider
+  integrationId String?
+  resourceId    String?
+  status        TaskStatus @default(PENDING)
+  attempts      Int        @default(0)
+  freshness     String?
+  error         String?
+  startedAt     DateTime?
+  completedAt   DateTime?
+  createdAt     DateTime   @default(now())
+
+  reportRun ReportRun @relation(fields: [reportRunId], references: [id], onDelete: Cascade)
+
+  @@index([reportRunId, provider])
+}
+
+model MetricSnapshot {
+  id              String    @id @default(cuid())
+  reportRunId     String
+  provider        Provider
+  resourceId      String?
+  metricKey       String
+  value           Decimal   @db.Decimal(28, 8)
+  unit            String
+  currency        String?
+  dimensions      Json?
+  observationDate DateTime? @db.Date
+  sourceFetchedAt DateTime
+  isFinal         Boolean   @default(false)
+
+  reportRun ReportRun @relation(fields: [reportRunId], references: [id], onDelete: Cascade)
+
+  @@index([reportRunId, provider, metricKey])
+}
+
+model Report {
+  id            String   @id @default(cuid())
+  reportRunId   String   @unique
+  subject       String
+  htmlContent   String
+  textContent   String
+  viewModelJson Json
+  contentHash   String
+  generatedAt   DateTime @default(now())
+
+  reportRun  ReportRun         @relation(fields: [reportRunId], references: [id], onDelete: Cascade)
+  shareLinks ReportShareLink[]
+}
+
+model ReportShareLink {
+  id              String    @id @default(cuid())
+  reportId        String
+  tokenHash       String    @unique
+  expiresAt       DateTime?
+  revokedAt       DateTime?
+  createdByUserId String?
+  createdAt       DateTime  @default(now())
+
+  report Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId])
+}
+
+model EmailDelivery {
+  id                String         @id @default(cuid())
+  reportRunId       String
+  recipient         String
+  status            DeliveryStatus @default(PENDING)
+  providerMessageId String?
+  attemptCount      Int            @default(0)
+  error             String?
+  submittedAt       DateTime?
+  deliveredAt       DateTime?
+  createdAt         DateTime       @default(now())
+
+  reportRun ReportRun @relation(fields: [reportRunId], references: [id], onDelete: Cascade)
+
+  @@unique([reportRunId, recipient])
+  @@index([status, createdAt])
+}
+
+model AuditLog {
+  id             String   @id @default(cuid())
+  organizationId String
+  actorUserId    String?
+  action         String
+  entityType     String
+  entityId       String?
+  metadata       Json?
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+}
