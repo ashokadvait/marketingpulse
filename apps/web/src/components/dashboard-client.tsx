@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { signOut } from "@/lib/auth-client";
+import { signIn, signOut } from "@/lib/auth-client";
 
 type ProviderKey = "GSC" | "GA4" | "GOOGLE_ADS" | "GOOGLE_BUSINESS";
 
@@ -819,12 +819,18 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
                         </p>
                       )}
                     </div>
-                    <a
-                      href={`/api/v1/integrations/google/connect?organizationId=${encodeURIComponent(activeOrgId)}`}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void signIn.social({
+                          provider: "google",
+                          callbackURL: "/dashboard?tab=integrations&connected=1",
+                        })
+                      }
                       className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50"
                     >
                       {primaryConn ? "Re-authorize Google" : "Connect Google Account"}
-                    </a>
+                    </button>
                   </div>
 
                   {/* Link new property bar */}
