@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { signOut } from "@/lib/auth-client";
 
+type ProviderKey = "GSC" | "GA4" | "GOOGLE_ADS" | "GOOGLE_BUSINESS";
+
 type OrgSummary = {
   id: string;
   name: string;
@@ -29,7 +31,7 @@ type OAuthConnectionItem = {
 
 type IntegrationItem = {
   id: string;
-  provider: "GA4" | "GSC" | "GOOGLE_ADS" | "GOOGLE_BUSINESS";
+  provider: ProviderKey;
   status: string;
   lastError: string | null;
   website: { id: string; name: string; domain: string };
@@ -85,12 +87,48 @@ type Props = {
   initialOrganizations: OrgSummary[];
 };
 
+const PROVIDER_LABELS: Record<ProviderKey, string> = {
+  GSC: "Search Console",
+  GA4: "Google Analytics 4",
+  GOOGLE_ADS: "Google Ads",
+  GOOGLE_BUSINESS: "Business Profile",
+};
+
+const PROVIDER_ORDER: ProviderKey[] = ["GSC", "GA4", "GOOGLE_ADS", "GOOGLE_BUSINESS"];
+
+function statusBadgeClass(status: string): string {
+  switch (status) {
+    case "CONNECTED":
+    case "READY":
+    case "SENT":
+    case "SUCCEEDED":
+    case "DELIVERED":
+    case "SUBMITTED":
+      return "bg-emerald-50 text-emerald-700 border-emerald-200";
+    case "PARTIAL":
+    case "COLLECTING":
+    case "PROCESSING":
+    case "GENERATING":
+    case "SENDING":
+    case "QUEUED":
+    case "PENDING":
+      return "bg-amber-50 text-amber-800 border-amber-200";
+    case "FAILED":
+    case "ERROR":
+    case "REAUTH_REQUIRED":
+    case "BOUNCED":
+      return "bg-red-50 text-red-700 border-red-200";
+    default:
+      return "bg-slate-100 text-slate-600 border-slate-200";
+  }
+}
+
 export function DashboardClient({ user, initialOrganizations }: Props) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<TabKey>("websites");
   const [organizations, setOrganizations] = useState<OrgSummary[]>(initialOrganizations);
   const [activeOrgId, setActiveOrgId] = useState<string>(initialOrganizations[0]?.id ?? "");
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ type: "ok" | "error"; text: string } | null>(null);
 
   // Websites
   const [websites, setWebsites] = useState<WebsiteItem[]>([]);
@@ -103,10 +141,10 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
   // Integrations
   const [connections, setConnections] = useState<OAuthConnectionItem[]>([]);
   const [integrations, setIntegrations] = useState<IntegrationItem[]>([]);
-  const [discoverProvider, setDiscoverProvider] = useState<
-    "GA4" | "GSC" | "GOOGLE_ADS" | "GOOGLE_BUSINESS"
-  >("GSC");
+  const [discoverProvider, setDiscoverProvider] = useState<ProviderKey>("GSC");
   const [discoveredResources, setDiscoveredResources] = useState<DiscoveredResourceItem[]>([]);
+  const [resourceFilter, setResourceFilter] = useState("");
+  const [discovering, setDiscovering] = useState(false);
   const [selectedWebsiteForResource, setSelectedWebsiteForResource] = useState("");
 
   // Reports
@@ -126,11 +164,14 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
   const [schedRecipients, setSchedRecipients] = useState("");
   const [schedAllowPartial, setSchedAllowPartial] = useState(false);
 
-  // Platform Settings (encrypted in DB)
+  // Platform Settings
   const [settingsStatus, setSettingsStatus] = useState<PlatformSettingsStatus | null>(null);
   const [googleClientId, setGoogleClientId] = useState("");
   const [googleClientSecret, setGoogleClientSecret] = useState("");
   const [googleAdsDevToken, setGoogleAdsDevToken] = useState("");
+
+  const showOk = (text: string) => setNotice({ type: "ok", text });
+  const showErr = (text: string) => setNotice({ type: "error", text });
 
   const loadOrgData = useCallback(async (orgId: string) => {
     if (!orgId) return;
@@ -169,11 +210,11 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
     }
     if (params.get("connected") === "1") {
       const account = params.get("account");
-      setFeedback(
+      showOk(
         `Google account${account ? ` (${account})` : ""} connected with analytics & Gmail send permissions.`,
       );
     } else if (params.get("error")) {
-      setFeedback(`Google OAuth error: ${params.get("error")}`);
+      showErr(`Google OAuth error: ${params.get("error")}`);
     }
   }, []);
 
@@ -185,7 +226,7 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
 
   async function handleCreateOrg(e: React.FormEvent) {
     e.preventDefault();
-    setFeedback(null);
+    setNotice(null);
     const res = await fetch("/api/v1/organizations", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -197,16 +238,16 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
       setOrganizations((prev) => [...prev, created]);
       setActiveOrgId(created.id);
       setOrgName("");
-      setFeedback(`Organization "${created.name}" created.`);
+      showOk(`Organization "${created.name}" created.`);
     } else {
-      setFeedback(json.error?.message ?? "Failed to create organization");
+      showErr(json.error?.message ?? "Failed to create organization");
     }
   }
 
   async function handleCreateWebsite(e: React.FormEvent) {
     e.preventDefault();
     if (!activeOrgId) return;
-    setFeedback(null);
+    setNotice(null);
     const res = await fetch("/api/v1/websites", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -222,33 +263,52 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
     if (json.success) {
       setSiteName("");
       setSiteDomain("");
-      setFeedback(`Website "${json.data.website.domain}" added.`);
+      showOk(`Added website "${json.data.website.domain}".`);
       void loadOrgData(activeOrgId);
     } else {
-      setFeedback(json.error?.message ?? "Failed to add website");
+      showErr(json.error?.message ?? "Failed to add website");
+    }
+  }
+
+  async function handleDeleteWebsite(websiteId: string, name: string) {
+    const res = await fetch(
+      `/api/v1/websites/${websiteId}?organizationId=${encodeURIComponent(activeOrgId)}`,
+      { method: "DELETE" },
+    );
+    const json = await res.json();
+    if (json.success) {
+      showOk(`Removed website "${name}".`);
+      void loadOrgData(activeOrgId);
+    } else {
+      showErr(json.error?.message ?? "Failed to remove website");
     }
   }
 
   async function handleDiscoverResources(connectionId: string) {
-    setFeedback(null);
+    setNotice(null);
+    setDiscovering(true);
     setDiscoveredResources([]);
-    const res = await fetch(
-      `/api/v1/integrations/${connectionId}/resources?organizationId=${encodeURIComponent(activeOrgId)}&provider=${discoverProvider}`,
-    );
-    const json = await res.json();
-    if (json.success) {
-      setDiscoveredResources(json.data.resources as DiscoveredResourceItem[]);
-      setFeedback(
-        `Discovered ${(json.data.resources as DiscoveredResourceItem[]).length} ${discoverProvider} resources.`,
+    setResourceFilter("");
+    try {
+      const res = await fetch(
+        `/api/v1/integrations/${connectionId}/resources?organizationId=${encodeURIComponent(activeOrgId)}&provider=${discoverProvider}`,
       );
-    } else {
-      setFeedback(json.error?.message ?? "Failed to discover resources");
+      const json = await res.json();
+      if (json.success) {
+        const items = json.data.resources as DiscoveredResourceItem[];
+        setDiscoveredResources(items);
+        showOk(`Found ${items.length} ${PROVIDER_LABELS[discoverProvider]} properties.`);
+      } else {
+        showErr(json.error?.message ?? "Failed to discover properties");
+      }
+    } finally {
+      setDiscovering(false);
     }
   }
 
   async function handleAttachResource(connectionId: string, resource: DiscoveredResourceItem) {
     if (!selectedWebsiteForResource) {
-      setFeedback("Create and select a website first.");
+      showErr("Create and select a website first.");
       return;
     }
     const res = await fetch(`/api/v1/integrations/${connectionId}/resources`, {
@@ -266,17 +326,47 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
     });
     const json = await res.json();
     if (json.success) {
-      setFeedback(`Attached "${resource.name}" (${discoverProvider}) to website.`);
+      showOk(`Linked "${resource.name}" (${PROVIDER_LABELS[discoverProvider]}).`);
       void loadOrgData(activeOrgId);
     } else {
-      setFeedback(json.error?.message ?? "Failed to attach resource");
+      showErr(json.error?.message ?? "Failed to link property");
+    }
+  }
+
+  async function handleDetachResource(integrationId: string, resourceId: string, label: string) {
+    const res = await fetch(
+      `/api/v1/integrations/${integrationId}/resources?organizationId=${encodeURIComponent(activeOrgId)}&resourceId=${encodeURIComponent(resourceId)}`,
+      { method: "DELETE" },
+    );
+    const json = await res.json();
+    if (json.success) {
+      showOk(`Unlinked "${label}".`);
+      void loadOrgData(activeOrgId);
+    } else {
+      showErr(json.error?.message ?? "Failed to unlink property");
+    }
+  }
+
+  async function handleTestIntegration(integrationId: string) {
+    setNotice(null);
+    const res = await fetch(
+      `/api/v1/integrations/${integrationId}/test?organizationId=${encodeURIComponent(activeOrgId)}`,
+      { method: "POST" },
+    );
+    const json = await res.json();
+    if (json.success) {
+      showOk("Connection test succeeded.");
+      void loadOrgData(activeOrgId);
+    } else {
+      showErr(json.error?.message ?? "Connection test failed");
+      void loadOrgData(activeOrgId);
     }
   }
 
   async function handleGenerateReport(e: React.FormEvent) {
     e.preventDefault();
     if (!reportWebsiteId) return;
-    setFeedback(null);
+    setNotice(null);
     const manualInput: Record<string, unknown> = {};
     if (siteHealthScore) manualInput.siteHealthScore = Number(siteHealthScore);
     if (siteHealthDelta) manualInput.siteHealthDeltaPts = Number(siteHealthDelta);
@@ -300,10 +390,10 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
     });
     const json = await res.json();
     if (json.success) {
-      setFeedback(`Report run ${json.data.reportRunId} queued for collection.`);
+      showOk(`Report queued (${json.data.reportRunId}). Click Refresh in a moment.`);
       void loadOrgData(activeOrgId);
     } else {
-      setFeedback(json.error?.message ?? "Failed to create report run");
+      showErr(json.error?.message ?? "Failed to generate report");
     }
   }
 
@@ -313,7 +403,7 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
       .map((s) => s.trim())
       .filter(Boolean);
     if (recipients.length === 0) {
-      setFeedback("Enter at least one recipient email address.");
+      showErr("Enter at least one recipient email address.");
       return;
     }
     const res = await fetch(`/api/v1/reports/${runId}/send`, {
@@ -323,10 +413,10 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
     });
     const json = await res.json();
     if (json.success) {
-      setFeedback(`Queued email delivery to ${recipients.join(", ")}.`);
+      showOk(`Sending report to ${recipients.join(", ")}...`);
       void loadOrgData(activeOrgId);
     } else {
-      setFeedback(json.error?.message ?? "Failed to queue email");
+      showErr(json.error?.message ?? "Failed to queue email");
     }
   }
 
@@ -339,9 +429,9 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
     const json = await res.json();
     if (json.success) {
       setShareUrl(json.data.shareUrl as string);
-      setFeedback("Created secure client share link (valid 30 days).");
+      showOk("Created 30-day client share link.");
     } else {
-      setFeedback(json.error?.message ?? "Failed to create share link");
+      showErr(json.error?.message ?? "Failed to create share link");
     }
   }
 
@@ -367,16 +457,44 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
     const json = await res.json();
     if (json.success) {
       setSchedRecipients("");
-      setFeedback("Monthly schedule created.");
+      showOk("Monthly schedule created.");
       void loadOrgData(activeOrgId);
     } else {
-      setFeedback(json.error?.message ?? "Failed to create schedule");
+      showErr(json.error?.message ?? "Failed to create schedule");
+    }
+  }
+
+  async function handleToggleSchedule(schedule: ScheduleItem) {
+    const res = await fetch(`/api/v1/schedules/${schedule.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ organizationId: activeOrgId, enabled: !schedule.enabled }),
+    });
+    const json = await res.json();
+    if (json.success) {
+      showOk(`${schedule.name} ${!schedule.enabled ? "resumed" : "paused"}.`);
+      void loadOrgData(activeOrgId);
+    }
+  }
+
+  async function handleRunScheduleNow(schedule: ScheduleItem) {
+    const res = await fetch(
+      `/api/v1/schedules/${schedule.id}/run?organizationId=${encodeURIComponent(activeOrgId)}`,
+      { method: "POST" },
+    );
+    const json = await res.json();
+    if (json.success) {
+      showOk(`Triggered "${schedule.name}" now.`);
+      setActiveTab("reports");
+      void loadOrgData(activeOrgId);
+    } else {
+      showErr(json.error?.message ?? "Failed to trigger schedule");
     }
   }
 
   async function handleSavePlatformSettings(e: React.FormEvent) {
     e.preventDefault();
-    setFeedback(null);
+    setNotice(null);
     const res = await fetch("/api/v1/settings/platform", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -392,10 +510,10 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
       setGoogleClientId("");
       setGoogleClientSecret("");
       setGoogleAdsDevToken("");
-      setFeedback("Encrypted platform settings saved to PostgreSQL.");
+      showOk("Encrypted settings saved.");
       void loadOrgData(activeOrgId);
     } else {
-      setFeedback(json.error?.message ?? "Failed to save settings");
+      showErr(json.error?.message ?? "Failed to save settings");
     }
   }
 
@@ -406,36 +524,50 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
   }
 
   const activeOrg = organizations.find((o) => o.id === activeOrgId);
-  const tabs: Array<{ key: TabKey; label: string }> = [
-    { key: "websites", label: "Websites" },
-    { key: "integrations", label: "Integrations" },
-    { key: "reports", label: "Reports & Preview" },
-    { key: "schedules", label: "Schedules" },
-    { key: "settings", label: "Platform Settings" },
+  const primaryConn = connections[0];
+  const attachedExternalIds = new Set(
+    integrations
+      .filter((i) => i.website.id === selectedWebsiteForResource && i.provider === discoverProvider)
+      .flatMap((i) => i.resources.map((r) => r.externalId)),
+  );
+  const filteredResources = discoveredResources.filter((r) => {
+    if (!resourceFilter.trim()) return true;
+    const q = resourceFilter.toLowerCase();
+    return r.name.toLowerCase().includes(q) || r.externalId.toLowerCase().includes(q);
+  });
+
+  const tabs: Array<{ key: TabKey; label: string; count?: number }> = [
+    { key: "websites", label: "Websites", count: websites.length },
+    { key: "integrations", label: "Integrations", count: integrations.length },
+    { key: "reports", label: "Reports", count: reports.length },
+    { key: "schedules", label: "Schedules", count: schedules.length },
+    { key: "settings", label: "Settings" },
   ];
 
   return (
-    <div className="min-h-screen bg-[#f5f2eb]">
-      <header className="bg-[#0d1821] text-white">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-4">
-          <div>
-            <p className="text-xs font-semibold tracking-[0.2em] text-slate-400 uppercase">
-              MarketingPulse
-            </p>
-            <p className="text-sm text-slate-200">
-              {user.name} ({user.email})
-            </p>
+    <div className="min-h-screen bg-[#f6f4ef] text-slate-900">
+      <header className="border-b border-slate-800 bg-[#0d1821] text-white">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-6 py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-xs font-bold">
+              MP
+            </div>
+            <div>
+              <p className="text-sm font-semibold tracking-tight">MarketingPulse</p>
+              <p className="text-xs text-slate-400">{user.email}</p>
+            </div>
           </div>
+
           <div className="flex items-center gap-3">
             {organizations.length > 0 && (
               <select
                 value={activeOrgId}
                 onChange={(e) => setActiveOrgId(e.target.value)}
-                className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-white"
               >
                 {organizations.map((org) => (
                   <option key={org.id} value={org.id}>
-                    {org.name} ({org.role})
+                    {org.name}
                   </option>
                 ))}
               </select>
@@ -443,7 +575,7 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
             <button
               type="button"
               onClick={handleSignOut}
-              className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
             >
               Sign out
             </button>
@@ -451,18 +583,31 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl space-y-6 px-6 py-8">
-        {feedback && (
-          <div className="rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-800 shadow-xs">
-            {feedback}
+      <main className="mx-auto max-w-5xl space-y-6 px-6 py-8">
+        {notice && (
+          <div
+            className={`flex items-center justify-between rounded-xl border px-4 py-3 text-sm ${
+              notice.type === "error"
+                ? "border-red-200 bg-red-50 text-red-800"
+                : "border-emerald-200 bg-emerald-50 text-emerald-900"
+            }`}
+          >
+            <span>{notice.text}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="ml-4 text-xs opacity-60 hover:opacity-100"
+            >
+              Dismiss
+            </button>
           </div>
         )}
 
         {!activeOrg ? (
           <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-            <h2 className="text-lg font-semibold text-slate-900">Create your first Organization</h2>
+            <h2 className="text-lg font-semibold text-slate-900">Create your Organization</h2>
             <p className="mt-1 text-sm text-slate-500">
-              An organization holds your agency Google connection, client websites, and reports.
+              An organization groups your agency Google account, client websites, and reports.
             </p>
             <form onSubmit={handleCreateOrg} className="mt-4 flex gap-3">
               <input
@@ -484,36 +629,45 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
           </section>
         ) : (
           <>
-            <nav className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+            <nav className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xs">
               {tabs.map((tab) => (
                 <button
                   key={tab.key}
                   type="button"
                   onClick={() => setActiveTab(tab.key)}
-                  className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
+                  className={`flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition ${
                     activeTab === tab.key
                       ? "bg-[#0d1821] text-white"
-                      : "bg-white text-slate-700 hover:bg-slate-100"
+                      : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                   }`}
                 >
-                  {tab.label}
+                  <span>{tab.label}</span>
+                  {tab.count !== undefined && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[11px] leading-none ${
+                        activeTab === tab.key
+                          ? "bg-white/20 text-white"
+                          : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
                 </button>
               ))}
             </nav>
 
             {activeTab === "websites" && (
-              <div className="space-y-6">
+              <div className="space-y-5">
                 <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-                  <h2 className="text-lg font-semibold text-slate-900">
-                    Websites — {activeOrg.name}
-                  </h2>
+                  <h2 className="text-base font-semibold text-slate-900">Add a Client Website</h2>
                   <form onSubmit={handleCreateWebsite} className="mt-4 grid gap-3 sm:grid-cols-5">
                     <input
                       type="text"
                       required
                       value={siteName}
                       onChange={(e) => setSiteName(e.target.value)}
-                      placeholder="Client / Website name"
+                      placeholder="Client name"
                       className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
                     />
                     <input
@@ -543,202 +697,337 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
                       type="submit"
                       className="rounded-lg bg-[#0d1821] px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
                     >
-                      Add website
+                      Add Website
                     </button>
                   </form>
+                </section>
 
-                  <div className="mt-6 divide-y divide-slate-100">
-                    {websites.length === 0 ? (
-                      <p className="py-4 text-sm text-slate-500">No websites added yet.</p>
-                    ) : (
-                      websites.map((site) => (
-                        <div key={site.id} className="flex items-center justify-between py-3">
-                          <div>
-                            <p className="font-medium text-slate-900">{site.name}</p>
-                            <p className="text-xs text-slate-500">{site.domain}</p>
-                          </div>
-                          <div className="flex gap-2 text-xs text-slate-600">
-                            <span className="rounded bg-slate-100 px-2 py-1">{site.timezone}</span>
-                            <span className="rounded bg-slate-100 px-2 py-1">
-                              {site.reportingCurrency}
-                            </span>
-                          </div>
-                        </div>
-                      ))
-                    )}
+                <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+                  <div className="border-b border-slate-100 px-6 py-4">
+                    <h3 className="text-base font-semibold text-slate-900">
+                      Websites — {activeOrg.name}
+                    </h3>
                   </div>
+                  {websites.length === 0 ? (
+                    <p className="px-6 py-8 text-center text-sm text-slate-500">
+                      No websites yet. Add your first client domain above.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {websites.map((site) => {
+                        const siteIntegrations = integrations.filter(
+                          (i) => i.website.id === site.id,
+                        );
+                        return (
+                          <div
+                            key={site.id}
+                            className="flex flex-wrap items-center justify-between gap-4 px-6 py-4"
+                          >
+                            <div>
+                              <p className="font-semibold text-slate-900">{site.name}</p>
+                              <p className="text-xs text-slate-500">
+                                {site.domain} • {site.timezone} • {site.reportingCurrency}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
+                                {siteIntegrations.length} source
+                                {siteIntegrations.length === 1 ? "" : "s"}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedWebsiteForResource(site.id);
+                                  setActiveTab("integrations");
+                                }}
+                                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                Sources
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReportWebsiteId(site.id);
+                                  setActiveTab("reports");
+                                }}
+                                className="rounded-lg bg-[#0d1821] px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+                              >
+                                Reports
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteWebsite(site.id, site.name)}
+                                className="rounded-lg px-2.5 py-1.5 text-xs text-red-600 hover:bg-red-50"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </section>
               </div>
             )}
 
             {activeTab === "integrations" && (
               <div className="space-y-6">
+                {/* 1. Single Agency Google Account */}
                 <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
                   <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
-                      <h2 className="text-lg font-semibold text-slate-900">
-                        Single Agency Google Account
-                      </h2>
-                      <p className="text-sm text-slate-500">
-                        Automatically synced from your Google sign-in. One login gives access to
-                        GA4, Search Console, Google Ads, Business Profile, and Gmail Send.
-                      </p>
+                      <div className="flex items-center gap-2.5">
+                        <h2 className="text-base font-semibold text-slate-900">
+                          Google Account Connection
+                        </h2>
+                        {primaryConn && (
+                          <span
+                            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${statusBadgeClass(primaryConn.status)}`}
+                          >
+                            {primaryConn.status}
+                          </span>
+                        )}
+                      </div>
+                      {primaryConn ? (
+                        <p className="mt-1 text-xs text-slate-500">
+                          Signed in as{" "}
+                          <strong className="text-slate-800">
+                            {primaryConn.accountEmail ?? user.email}
+                          </strong>{" "}
+                          • Gmail Send:{" "}
+                          <strong
+                            className={
+                              primaryConn.grantedScopes.includes(
+                                "https://www.googleapis.com/auth/gmail.send",
+                              )
+                                ? "text-emerald-700"
+                                : "text-amber-700"
+                            }
+                          >
+                            {primaryConn.grantedScopes.includes(
+                              "https://www.googleapis.com/auth/gmail.send",
+                            )
+                              ? "Enabled"
+                              : "Not granted yet"}
+                          </strong>
+                        </p>
+                      ) : (
+                        <p className="mt-1 text-xs text-slate-500">
+                          Connect your agency Google account once to access all analytics &amp;
+                          Gmail sending.
+                        </p>
+                      )}
                     </div>
                     <a
                       href={`/api/v1/integrations/google/connect?organizationId=${encodeURIComponent(activeOrgId)}`}
-                      className="rounded-lg bg-[#0d1821] px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+                      className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50"
                     >
-                      {connections.length > 0 ? "Re-authorize Google" : "Connect Google Account"}
+                      {primaryConn ? "Re-authorize Google" : "Connect Google Account"}
                     </a>
                   </div>
 
-                  {!settingsStatus?.googleOAuthConfigured && (
-                    <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
-                      Configure your Google OAuth Client ID &amp; Secret once in the{" "}
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab("settings")}
-                        className="font-semibold underline"
-                      >
-                        Platform Settings
-                      </button>{" "}
-                      tab first (stored encrypted in PostgreSQL — no GCP keys needed in `.env`).
+                  {/* Link new property bar */}
+                  {primaryConn && (
+                    <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                      <p className="text-xs font-semibold text-slate-700">
+                        Link a Google Property to a Website
+                      </p>
+                      <div className="mt-2.5 grid gap-2.5 sm:grid-cols-3">
+                        <select
+                          value={selectedWebsiteForResource}
+                          onChange={(e) => setSelectedWebsiteForResource(e.target.value)}
+                          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                        >
+                          {websites.length === 0 && <option value="">No websites yet</option>}
+                          {websites.map((w) => (
+                            <option key={w.id} value={w.id}>
+                              {w.name} ({w.domain})
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={discoverProvider}
+                          onChange={(e) => {
+                            setDiscoverProvider(e.target.value as ProviderKey);
+                            setDiscoveredResources([]);
+                          }}
+                          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                        >
+                          {PROVIDER_ORDER.map((p) => (
+                            <option key={p} value={p}>
+                              {PROVIDER_LABELS[p]}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={discovering}
+                          onClick={() => void handleDiscoverResources(primaryConn.id)}
+                          className="rounded-lg bg-[#0d1821] px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                        >
+                          {discovering ? "Loading..." : "Find Properties"}
+                        </button>
+                      </div>
+
+                      {discoveredResources.length > 0 && (
+                        <div className="mt-4 space-y-2.5">
+                          {discoverProvider === "GOOGLE_ADS" &&
+                            discoveredResources.every((r) =>
+                              r.name.startsWith("Google Ads Customer "),
+                            ) && (
+                              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                                Google Ads currently shows IDs only because this Developer Token /
+                                GCP project has <strong>Test Account</strong> access. Apply for{" "}
+                                <strong>Explorer or Basic Access</strong> in Google Ads API Center
+                                to load account names and metrics.
+                              </div>
+                            )}
+
+                          {discoveredResources.length > 5 && (
+                            <input
+                              type="text"
+                              value={resourceFilter}
+                              onChange={(e) => setResourceFilter(e.target.value)}
+                              placeholder="Filter properties by name or ID..."
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                            />
+                          )}
+
+                          <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+                            {filteredResources.map((res) => {
+                              const alreadyLinked = attachedExternalIds.has(res.externalId);
+                              return (
+                                <div
+                                  key={res.externalId}
+                                  className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="truncate font-medium text-slate-900">
+                                      {res.name}
+                                    </p>
+                                    <p className="truncate font-mono text-[11px] text-slate-500">
+                                      {res.externalId}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={alreadyLinked}
+                                    onClick={() => void handleAttachResource(primaryConn.id, res)}
+                                    className={`shrink-0 rounded-md px-3 py-1.5 text-xs font-medium ${
+                                      alreadyLinked
+                                        ? "bg-emerald-50 text-emerald-700"
+                                        : "bg-[#0d1821] text-white hover:bg-slate-800"
+                                    }`}
+                                  >
+                                    {alreadyLinked ? "Linked ✓" : "Link"}
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
-
-                  <div className="mt-6 space-y-4">
-                    {connections.map((conn) => (
-                      <div key={conn.id} className="rounded-xl border border-slate-200 p-4">
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div>
-                            <p className="font-semibold text-slate-900">
-                              {conn.accountEmail ?? "Connected Google Account"}
-                            </p>
-                            <p className="text-xs text-slate-500">
-                              Status: <span className="font-medium">{conn.status}</span> •{" "}
-                              {conn.grantedScopes.length} scopes • Gmail Send:{" "}
-                              <span
-                                className={
-                                  conn.grantedScopes.includes(
-                                    "https://www.googleapis.com/auth/gmail.send",
-                                  )
-                                    ? "font-medium text-emerald-700"
-                                    : "font-medium text-amber-700"
-                                }
-                              >
-                                {conn.grantedScopes.includes(
-                                  "https://www.googleapis.com/auth/gmail.send",
-                                )
-                                  ? "Enabled"
-                                  : "Not granted (click Connect Google Account once to add)"}
-                              </span>
-                            </p>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <select
-                              value={discoverProvider}
-                              onChange={(e) =>
-                                setDiscoverProvider(
-                                  e.target.value as
-                                    "GA4" | "GSC" | "GOOGLE_ADS" | "GOOGLE_BUSINESS",
-                                )
-                              }
-                              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
-                            >
-                              <option value="GSC">Search Console</option>
-                              <option value="GA4">Google Analytics 4</option>
-                              <option value="GOOGLE_ADS">Google Ads</option>
-                              <option value="GOOGLE_BUSINESS">Business Profile</option>
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() => void handleDiscoverResources(conn.id)}
-                              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-50"
-                            >
-                              Discover resources
-                            </button>
-                          </div>
-                        </div>
-
-                        {discoveredResources.length > 0 && (
-                          <div className="mt-4 space-y-2 border-t border-slate-100 pt-3">
-                            {discoverProvider === "GOOGLE_ADS" &&
-                              discoveredResources.every((r) =>
-                                r.name.startsWith("Google Ads Customer "),
-                              ) && (
-                                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                                  Google Ads returned customer IDs without names because your
-                                  Developer Token / GCP project currently has{" "}
-                                  <strong>Test Account</strong> access only (403 on live accounts).
-                                  Apply for <strong>Explorer or Basic Access</strong> in Google Ads
-                                  API Center (or use an already-approved OAuth Client + Developer
-                                  Token) to load account names and campaign metrics.
-                                </div>
-                              )}
-                            <div className="flex items-center gap-2 text-xs">
-                              <span className="text-slate-600">Attach to website:</span>
-                              <select
-                                value={selectedWebsiteForResource}
-                                onChange={(e) => setSelectedWebsiteForResource(e.target.value)}
-                                className="rounded border border-slate-300 px-2 py-1"
-                              >
-                                {websites.map((w) => (
-                                  <option key={w.id} value={w.id}>
-                                    {w.name} ({w.domain})
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                            {discoveredResources.map((res) => (
-                              <div
-                                key={res.externalId}
-                                className="flex items-center justify-between rounded bg-slate-50 px-3 py-2 text-xs"
-                              >
-                                <div>
-                                  <p className="font-medium text-slate-900">{res.name}</p>
-                                  <p className="font-mono text-slate-500">{res.externalId}</p>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleAttachResource(conn.id, res)}
-                                  className="rounded bg-[#0d1821] px-3 py-1 text-white"
-                                >
-                                  Attach
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
                 </section>
 
-                <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-                  <h3 className="text-base font-semibold text-slate-900">
-                    Attached Website Integrations
+                {/* 2. Connected Integrations grouped cleanly by Website */}
+                <section className="space-y-4">
+                  <h3 className="text-sm font-semibold tracking-wide text-slate-600 uppercase">
+                    Connected Sources by Website
                   </h3>
-                  <div className="mt-4 divide-y divide-slate-100">
-                    {integrations.length === 0 ? (
-                      <p className="py-3 text-sm text-slate-500">
-                        No provider resources attached to websites yet.
-                      </p>
-                    ) : (
-                      integrations.map((intg) => (
-                        <div key={intg.id} className="flex items-center justify-between py-3">
-                          <div>
-                            <p className="text-sm font-medium text-slate-900">
-                              {intg.website.name} — {intg.provider}
-                            </p>
-                            <p className="text-xs text-slate-500">
-                              {intg.resources.map((r) => r.name).join(", ") || "No resource"} •{" "}
-                              {intg.status}
-                            </p>
+
+                  {websites.length === 0 ? (
+                    <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+                      Add a website first to link data sources.
+                    </div>
+                  ) : (
+                    websites.map((site) => {
+                      const siteIntegrations = integrations.filter((i) => i.website.id === site.id);
+
+                      return (
+                        <div
+                          key={site.id}
+                          className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
+                        >
+                          <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/60 px-6 py-3.5">
+                            <div>
+                              <h4 className="font-semibold text-slate-900">{site.name}</h4>
+                              <p className="text-xs text-slate-500">{site.domain}</p>
+                            </div>
+                            <span className="text-xs text-slate-500">
+                              {siteIntegrations.length} of 4 sources linked
+                            </span>
+                          </div>
+
+                          <div className="divide-y divide-slate-100">
+                            {PROVIDER_ORDER.map((provider) => {
+                              const intg = siteIntegrations.find((i) => i.provider === provider);
+                              return (
+                                <div
+                                  key={provider}
+                                  className="flex flex-wrap items-center justify-between gap-3 px-6 py-3"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-sm font-medium text-slate-900">
+                                        {PROVIDER_LABELS[provider]}
+                                      </span>
+                                      <span
+                                        className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                                          intg
+                                            ? statusBadgeClass(intg.status)
+                                            : "border-slate-200 bg-slate-50 text-slate-500"
+                                        }`}
+                                      >
+                                        {intg ? intg.status : "Not linked"}
+                                      </span>
+                                    </div>
+
+                                    {intg && intg.resources.length > 0 && (
+                                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                        {intg.resources.map((r) => (
+                                          <span
+                                            key={r.id}
+                                            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-700"
+                                          >
+                                            <span>{r.name}</span>
+                                            <button
+                                              type="button"
+                                              title={`Unlink ${r.name}`}
+                                              onClick={() =>
+                                                void handleDetachResource(intg.id, r.id, r.name)
+                                              }
+                                              className="text-slate-400 hover:text-red-600"
+                                            >
+                                              ×
+                                            </button>
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {intg && (
+                                    <div className="flex items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleTestIntegration(intg.id)}
+                                        className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                      >
+                                        Test
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
-                      ))
-                    )}
-                  </div>
+                      );
+                    })
+                  )}
                 </section>
               </div>
             )}
@@ -746,10 +1035,9 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
             {activeTab === "reports" && (
               <div className="space-y-6">
                 <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-                  <h2 className="text-lg font-semibold text-slate-900">Generate Manual Report</h2>
-                  <p className="text-sm text-slate-500">
-                    Collects a 3-month trend + MoM KPI deltas from all connected providers for the
-                    previous completed month.
+                  <h2 className="text-base font-semibold text-slate-900">Generate Report</h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Fetches the previous completed month + 3-month trend from linked sources.
                   </p>
                   <form onSubmit={handleGenerateReport} className="mt-4 space-y-3">
                     <div className="grid gap-3 sm:grid-cols-4">
@@ -801,71 +1089,92 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
                   </form>
                 </section>
 
-                <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-                  <div className="flex items-center justify-between">
+                <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+                  <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
                     <h3 className="text-base font-semibold text-slate-900">Report History</h3>
                     <button
                       type="button"
                       onClick={() => void loadOrgData(activeOrgId)}
-                      className="rounded-lg border border-slate-300 px-3 py-1 text-xs"
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-50"
                     >
                       Refresh
                     </button>
                   </div>
 
                   {shareUrl && (
-                    <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
-                      Client Share Link:{" "}
+                    <div className="border-b border-emerald-200 bg-emerald-50 px-6 py-3 text-xs text-emerald-900">
+                      Share Link:{" "}
                       <a href={shareUrl} target="_blank" rel="noreferrer" className="underline">
                         {shareUrl}
                       </a>
                     </div>
                   )}
 
-                  <div className="mt-4 divide-y divide-slate-100">
-                    {reports.length === 0 ? (
-                      <p className="py-4 text-sm text-slate-500">No report runs yet.</p>
-                    ) : (
-                      reports.map((run) => (
-                        <div key={run.id} className="space-y-2 py-4">
-                          <div className="flex flex-wrap items-center justify-between gap-3">
-                            <div>
-                              <p className="font-medium text-slate-900">
-                                {run.website.name} — {run.periodStart.slice(0, 10)} to{" "}
-                                {run.periodEnd.slice(0, 10)}
-                              </p>
-                              <p className="text-xs text-slate-500">
-                                Status: <span className="font-semibold">{run.status}</span> • Tasks:{" "}
-                                {run.tasks.map((t) => `${t.provider}:${t.status}`).join(", ") ||
-                                  "none"}
-                              </p>
+                  {reports.length === 0 ? (
+                    <p className="px-6 py-8 text-center text-sm text-slate-500">
+                      No report runs yet.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {reports.map((run) => (
+                        <div key={run.id} className="space-y-3 px-6 py-4">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="space-y-1.5">
+                              <div className="flex items-center gap-2.5">
+                                <p className="font-semibold text-slate-900">{run.website.name}</p>
+                                <span className="text-xs text-slate-500">
+                                  {run.periodStart.slice(0, 10)} → {run.periodEnd.slice(0, 10)}
+                                </span>
+                                <span
+                                  className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusBadgeClass(run.status)}`}
+                                >
+                                  {run.status}
+                                </span>
+                              </div>
+
+                              <div className="flex flex-wrap gap-1.5">
+                                {run.tasks.map((t) => (
+                                  <span
+                                    key={t.id}
+                                    title={t.error ?? undefined}
+                                    className={`rounded border px-2 py-0.5 text-[11px] font-medium ${statusBadgeClass(t.status)}`}
+                                  >
+                                    {PROVIDER_LABELS[t.provider as ProviderKey] ?? t.provider}:{" "}
+                                    {t.status === "SUCCEEDED" ? "✓" : t.status}
+                                  </span>
+                                ))}
+                              </div>
+
                               {run.deliveries.length > 0 && (
-                                <p className="mt-0.5 text-xs text-slate-600">
-                                  Deliveries:{" "}
-                                  {run.deliveries
-                                    .map(
-                                      (d) =>
-                                        `${d.recipient} (${d.status}${d.error ? ` — ${d.error}` : ""})`,
-                                    )
-                                    .join(", ")}
-                                </p>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {run.deliveries.map((d) => (
+                                    <span
+                                      key={d.id}
+                                      title={d.error ?? undefined}
+                                      className={`rounded border px-2 py-0.5 text-[11px] ${statusBadgeClass(d.status)}`}
+                                    >
+                                      {d.recipient} • {d.status}
+                                    </span>
+                                  ))}
+                                </div>
                               )}
                             </div>
+
                             {run.report && (
-                              <div className="flex flex-wrap items-center gap-2">
+                              <div className="flex items-center gap-2">
                                 <button
                                   type="button"
                                   onClick={() =>
                                     setPreviewRunId(previewRunId === run.id ? null : run.id)
                                   }
-                                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium"
+                                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-50"
                                 >
-                                  {previewRunId === run.id ? "Hide Preview" : "Preview HTML"}
+                                  {previewRunId === run.id ? "Close Preview" : "Preview"}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => void handleCreateShareLink(run.id)}
-                                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium"
+                                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-50"
                                 >
                                   Share Link
                                 </button>
@@ -881,12 +1190,12 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
                                   value={sendRecipients}
                                   onChange={(e) => setSendRecipients(e.target.value)}
                                   placeholder="client@example.com, team@agency.com"
-                                  className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                                  className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs"
                                 />
                                 <button
                                   type="button"
                                   onClick={() => void handleSendReport(run.id)}
-                                  className="rounded-lg bg-[#0d1821] px-4 py-1.5 text-xs font-medium text-white"
+                                  className="rounded-lg bg-[#0d1821] px-4 py-2 text-xs font-medium text-white hover:bg-slate-800"
                                 >
                                   Send Email
                                 </button>
@@ -894,124 +1203,157 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
                               <iframe
                                 title="Report HTML Preview"
                                 src={`/api/v1/reports/${run.id}/html?organizationId=${encodeURIComponent(activeOrgId)}`}
-                                className="h-[680px] w-full rounded-xl border border-slate-200 bg-[#f5f2eb]"
+                                className="h-[680px] w-full rounded-xl border border-slate-200 bg-[#f6f4ef]"
                               />
                             </div>
                           )}
                         </div>
-                      ))
-                    )}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </section>
               </div>
             )}
 
             {activeTab === "schedules" && (
-              <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-                <h2 className="text-lg font-semibold text-slate-900">Automated Schedules</h2>
-                <form onSubmit={handleCreateSchedule} className="mt-4 grid gap-3 sm:grid-cols-4">
-                  <input
-                    type="text"
-                    required
-                    value={schedName}
-                    onChange={(e) => setSchedName(e.target.value)}
-                    placeholder="Schedule name"
-                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                  <select
-                    value={schedWebsiteId}
-                    onChange={(e) => setSchedWebsiteId(e.target.value)}
-                    required
-                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  >
-                    <option value="">Select website</option>
-                    {websites.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    required
-                    value={schedRecipients}
-                    onChange={(e) => setSchedRecipients(e.target.value)}
-                    placeholder="client@domain.com, ceo@domain.com"
-                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                  <button
-                    type="submit"
-                    className="rounded-lg bg-[#0d1821] px-4 py-2 text-sm font-medium text-white"
-                  >
+              <div className="space-y-5">
+                <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+                  <h2 className="text-base font-semibold text-slate-900">
                     Create Monthly Schedule
-                  </button>
-                </form>
-                <label className="mt-3 flex items-center gap-2 text-xs text-slate-600">
-                  <input
-                    type="checkbox"
-                    checked={schedAllowPartial}
-                    onChange={(e) => setSchedAllowPartial(e.target.checked)}
-                  />
-                  Allow automatic delivery when one provider fails (partial report with warnings)
-                </label>
+                  </h2>
+                  <form onSubmit={handleCreateSchedule} className="mt-4 grid gap-3 sm:grid-cols-4">
+                    <input
+                      type="text"
+                      required
+                      value={schedName}
+                      onChange={(e) => setSchedName(e.target.value)}
+                      placeholder="Schedule name"
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                    <select
+                      value={schedWebsiteId}
+                      onChange={(e) => setSchedWebsiteId(e.target.value)}
+                      required
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    >
+                      <option value="">Select website</option>
+                      {websites.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      required
+                      value={schedRecipients}
+                      onChange={(e) => setSchedRecipients(e.target.value)}
+                      placeholder="client@domain.com, ceo@domain.com"
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-[#0d1821] px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+                    >
+                      Create Schedule
+                    </button>
+                  </form>
+                  <label className="mt-3 flex items-center gap-2 text-xs text-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={schedAllowPartial}
+                      onChange={(e) => setSchedAllowPartial(e.target.checked)}
+                    />
+                    Allow automatic delivery if one provider fails (partial report with warnings)
+                  </label>
+                </section>
 
-                <div className="mt-6 divide-y divide-slate-100">
+                <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+                  <div className="border-b border-slate-100 px-6 py-4">
+                    <h3 className="text-base font-semibold text-slate-900">Configured Schedules</h3>
+                  </div>
                   {schedules.length === 0 ? (
-                    <p className="py-4 text-sm text-slate-500">No schedules configured yet.</p>
+                    <p className="px-6 py-8 text-center text-sm text-slate-500">
+                      No schedules configured yet.
+                    </p>
                   ) : (
-                    schedules.map((s) => (
-                      <div key={s.id} className="flex items-center justify-between py-3 text-sm">
-                        <div>
-                          <p className="font-medium text-slate-900">
-                            {s.name} — {s.website.name}
-                          </p>
-                          <p className="text-xs text-slate-500">
-                            {s.frequency} ({s.timezone}) • Recipients: {s.recipients.join(", ")} •
-                            Next run: {s.nextRunAt ? s.nextRunAt.slice(0, 10) : "—"}
-                          </p>
-                        </div>
-                        <span
-                          className={`rounded px-2 py-1 text-xs font-medium ${
-                            s.enabled
-                              ? "bg-emerald-50 text-emerald-700"
-                              : "bg-slate-100 text-slate-600"
-                          }`}
+                    <div className="divide-y divide-slate-100">
+                      {schedules.map((s) => (
+                        <div
+                          key={s.id}
+                          className="flex flex-wrap items-center justify-between gap-4 px-6 py-4"
                         >
-                          {s.enabled ? "Active" : "Paused"}
-                        </span>
-                      </div>
-                    ))
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <p className="font-medium text-slate-900">
+                                {s.name} — {s.website.name}
+                              </p>
+                              <span
+                                className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                                  s.enabled
+                                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                    : "border-slate-200 bg-slate-100 text-slate-600"
+                                }`}
+                              >
+                                {s.enabled ? "Active" : "Paused"}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs text-slate-500">
+                              {s.frequency} ({s.timezone}) • {s.recipients.join(", ")} • Next run:{" "}
+                              {s.nextRunAt ? s.nextRunAt.slice(0, 10) : "—"}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleSchedule(s)}
+                              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-50"
+                            >
+                              {s.enabled ? "Pause" : "Resume"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleRunScheduleNow(s)}
+                              className="rounded-lg bg-[#0d1821] px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+                            >
+                              Run Now
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   )}
-                </div>
-              </section>
+                </section>
+              </div>
             )}
 
             {activeTab === "settings" && (
               <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-                <h2 className="text-lg font-semibold text-slate-900">Platform Settings</h2>
-                <p className="mt-1 text-sm text-slate-500">
-                  Configure `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` directly in `.env` (or
-                  save optional encrypted overrides here).
+                <h2 className="text-base font-semibold text-slate-900">Platform Settings</h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  Google OAuth credentials can live directly in{" "}
+                  <code className="rounded bg-slate-100 px-1">.env</code> (recommended) or be
+                  overridden encrypted in PostgreSQL below.
                 </p>
 
                 {settingsStatus && (
-                  <div className="mt-4 rounded-lg bg-slate-50 p-4 text-xs text-slate-700">
+                  <div className="mt-4 space-y-1.5 rounded-xl bg-slate-50 p-4 text-xs text-slate-700">
                     <p>
-                      <strong>Authorized Redirect URI (paste in Google Cloud Console):</strong>{" "}
+                      <strong>Google Sign-In Callback URI:</strong>{" "}
                       <code className="rounded bg-white px-2 py-0.5 font-mono">
                         {settingsStatus.oauthRedirectUri}
                       </code>
                     </p>
-                    <p className="mt-2">
-                      Google OAuth Client:{" "}
+                    <p>
+                      Google OAuth:{" "}
                       <strong>
-                        {settingsStatus.googleOAuthConfigured ? "Configured" : "Not configured"}
+                        {settingsStatus.googleOAuthConfigured ? "Configured ✓" : "Not configured"}
                       </strong>{" "}
                       • Google Ads Developer Token:{" "}
                       <strong>
                         {settingsStatus.googleAdsDeveloperTokenConfigured
-                          ? "Configured"
-                          : "Optional (needed for Google Ads)"}
+                          ? "Configured ✓"
+                          : "Optional"}
                       </strong>
                     </p>
                   </div>
@@ -1019,8 +1361,8 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
 
                 <form onSubmit={handleSavePlatformSettings} className="mt-5 max-w-xl space-y-4">
                   <div>
-                    <label className="block text-sm font-medium text-slate-700">
-                      Google OAuth Client ID
+                    <label className="block text-xs font-medium text-slate-700">
+                      Google OAuth Client ID (optional override)
                     </label>
                     <input
                       type="text"
@@ -1031,8 +1373,8 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-slate-700">
-                      Google OAuth Client Secret
+                    <label className="block text-xs font-medium text-slate-700">
+                      Google OAuth Client Secret (optional override)
                     </label>
                     <input
                       type="password"
@@ -1043,8 +1385,8 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-slate-700">
-                      Google Ads Developer Token (optional, required only for Google Ads)
+                    <label className="block text-xs font-medium text-slate-700">
+                      Google Ads Developer Token (optional)
                     </label>
                     <input
                       type="password"

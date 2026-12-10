@@ -533,6 +533,39 @@ export class IntegrationService {
     }
   }
 
+  async detachResource(
+    userId: string,
+    organizationId: string,
+    integrationId: string,
+    resourceId: string,
+  ) {
+    await requireOrganizationMember(this.db, userId, organizationId, "integrations:manage");
+
+    const integration = await this.db.integration.findFirst({
+      where: { id: integrationId, website: { organizationId } },
+      include: { resources: true },
+    });
+    if (!integration) throw new NotFoundError("Integration not found");
+
+    const target = integration.resources.find((r) => r.id === resourceId);
+    if (!target) throw new NotFoundError("Connected resource not found");
+
+    await this.db.connectedResource.delete({ where: { id: target.id } });
+
+    if (integration.resources.length <= 1) {
+      await this.db.integration.delete({ where: { id: integration.id } });
+    }
+
+    await recordAuditLog(this.db, {
+      organizationId,
+      actorUserId: userId,
+      action: "integration.resource_detached",
+      entityType: "ConnectedResource",
+      entityId: target.id,
+      metadata: { provider: integration.provider, externalId: target.externalId },
+    });
+  }
+
   async deleteIntegration(userId: string, organizationId: string, integrationId: string) {
     await requireOrganizationMember(this.db, userId, organizationId, "integrations:manage");
 

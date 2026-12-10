@@ -64,3 +64,22 @@ export async function POST(req: NextRequest, context: RouteContext) {
     return handleApiError(err);
   }
 }
+
+export async function DELETE(req: NextRequest, context: RouteContext) {
+  try {
+    const user = await requireAuthUser();
+    const { id: integrationId } = await context.params;
+    const organizationId = req.nextUrl.searchParams.get("organizationId");
+    const resourceId = req.nextUrl.searchParams.get("resourceId");
+
+    if (!organizationId || !resourceId) {
+      throw new ValidationError("organizationId and resourceId query parameters are required");
+    }
+
+    const { integrations } = getServices();
+    await integrations.detachResource(user.id, organizationId, integrationId, resourceId);
+    return ok({ deleted: true });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
