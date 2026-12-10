@@ -23,4 +23,3 @@ const registry: Record<ProviderType, MarketingConnector> = {
 export function getConnector(provider: ProviderType): MarketingConnector {
   return registry[provider];
 }
-

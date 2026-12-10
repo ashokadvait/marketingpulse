@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildReportViewModel } from "@marketingpulse/domain";
-import { parseResendWebhookEvent } from "../provider";
+import { buildRawMimeEmail, createEmailProvider, parseResendWebhookEvent } from "../provider";
 import { renderReportEmail } from "../render-report";
 
 describe("renderReportEmail", () => {
@@ -26,6 +26,37 @@ describe("renderReportEmail", () => {
   });
 });
 
+describe("GmailApiEmailProvider & MIME encoding", () => {
+  it("builds valid base64url multipart MIME email with UTF-8 subject", () => {
+    const raw = buildRawMimeEmail({
+      from: '"Advait Labs" <tools@advaitlabs.com>',
+      to: ["ashok@advaitlabs.com"],
+      subject: "Advait | Website Performance Report — November 2026",
+      html: "<h1>Report</h1>",
+      text: "Report",
+      idempotencyKey: "run_1:ashok@advaitlabs.com",
+    });
+
+    const decoded = Buffer.from(raw, "base64url").toString("utf8");
+    expect(decoded).toContain('From: "Advait Labs" <tools@advaitlabs.com>');
+    expect(decoded).toContain("To: ashok@advaitlabs.com");
+    expect(decoded).toContain("Subject: =?UTF-8?B?");
+    expect(decoded).toContain("Content-Type: multipart/alternative;");
+    expect(decoded).toContain(Buffer.from("<h1>Report</h1>", "utf8").toString("base64"));
+  });
+
+  it("creates Gmail provider when gmailAccessToken is supplied and rejects when missing", () => {
+    const provider = createEmailProvider({
+      provider: "gmail",
+      gmailAccessToken: "ya29.test-access-token",
+      gmailFromEmail: "tools@advaitlabs.com",
+    });
+    expect(provider.name).toBe("gmail");
+
+    expect(() => createEmailProvider({ provider: "gmail" })).toThrow(/gmail/i);
+  });
+});
+
 describe("parseResendWebhookEvent", () => {
   it("maps Resend delivery webhook payloads", () => {
     const evt = parseResendWebhookEvent({
@@ -40,4 +71,3 @@ describe("parseResendWebhookEvent", () => {
     });
   });
 });
-

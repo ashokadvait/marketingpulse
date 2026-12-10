@@ -69,11 +69,102 @@ export class ResendEmailProvider implements EmailProvider {
   }
 }
 
+function stripHeaderCrLf(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+function encodeRfc2047Subject(subject: string): string {
+  const clean = stripHeaderCrLf(subject);
+  const b64 = Buffer.from(clean, "utf8").toString("base64");
+  return `=?UTF-8?B?${b64}?=`;
+}
+
+export function buildRawMimeEmail(input: SendEmailInput): string {
+  const boundary = `mp_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  const headers = [
+    `From: ${stripHeaderCrLf(input.from)}`,
+    `To: ${input.to.map(stripHeaderCrLf).join(", ")}`,
+    ...(input.cc?.length ? [`Cc: ${input.cc.map(stripHeaderCrLf).join(", ")}`] : []),
+    `Subject: ${encodeRfc2047Subject(input.subject)}`,
+    "MIME-Version: 1.0",
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+  ];
+
+  const textPart = [
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    "Content-Transfer-Encoding: base64",
+    "",
+    Buffer.from(input.text, "utf8").toString("base64"),
+  ].join("\r\n");
+
+  const htmlPart = [
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    "Content-Transfer-Encoding: base64",
+    "",
+    Buffer.from(input.html, "utf8").toString("base64"),
+  ].join("\r\n");
+
+  const mime = [...headers, "", textPart, "", htmlPart, "", `--${boundary}--`, ""].join("\r\n");
+  return Buffer.from(mime, "utf8").toString("base64url");
+}
+
+export class GmailApiEmailProvider implements EmailProvider {
+  readonly name = "gmail";
+
+  constructor(
+    private readonly accessToken: string,
+    private readonly defaultFromEmail?: string | null,
+  ) {}
+
+  async send(input: SendEmailInput): Promise<SendEmailResult> {
+    const fromHeader = this.defaultFromEmail
+      ? stripHeaderCrLf(this.defaultFromEmail)
+      : stripHeaderCrLf(input.from);
+
+    const raw = buildRawMimeEmail({
+      ...input,
+      from: fromHeader,
+    });
+
+    const response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ raw }),
+    });
+
+    if (!response.ok) {
+      const body = await response.text();
+      throw new Error(`Gmail API error (${response.status}): ${body.slice(0, 350)}`);
+    }
+
+    const data = (await response.json()) as { id: string };
+    return { providerMessageId: data.id };
+  }
+}
+
 export function createEmailProvider(options: {
-  provider: "resend" | "ses" | "console";
+  provider: "gmail" | "resend" | "ses" | "console";
   resendApiKey?: string;
+  gmailAccessToken?: string;
+  gmailFromEmail?: string | null;
 }): EmailProvider {
-  if (options.provider === "resend" && options.resendApiKey) {
+  if (options.provider === "gmail") {
+    if (!options.gmailAccessToken) {
+      throw new Error(
+        "EMAIL_PROVIDER is set to 'gmail' but no connected Google account with Gmail send permission was found.",
+      );
+    }
+    return new GmailApiEmailProvider(options.gmailAccessToken, options.gmailFromEmail);
+  }
+  if (options.provider === "resend") {
+    if (!options.resendApiKey) {
+      throw new Error("EMAIL_PROVIDER is set to 'resend' but RESEND_API_KEY is missing");
+    }
     return new ResendEmailProvider(options.resendApiKey);
   }
   return new ConsoleEmailProvider();
@@ -106,4 +197,3 @@ export function parseResendWebhookEvent(payload: unknown): NormalizedWebhookEven
     occurredAt: p.created_at ? new Date(p.created_at) : new Date(),
   };
 }
-

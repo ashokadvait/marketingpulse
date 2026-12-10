@@ -107,4 +107,3 @@ export function formatCurrency(value: number | null, currency = "INR"): string {
     return `${currency} ${value.toFixed(2)}`;
   }
 }
-

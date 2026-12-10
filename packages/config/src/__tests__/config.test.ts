@@ -49,7 +49,7 @@ describe("parseServerEnv", () => {
     expect(env.DATABASE_URL).toBe(validEnv.DATABASE_URL);
     expect(env.GOOGLE_CLIENT_ID).toBeUndefined();
     expect(env.GOOGLE_CLIENT_SECRET).toBeUndefined();
-    expect(env.EMAIL_PROVIDER).toBe("console");
+    expect(env.EMAIL_PROVIDER).toBe("gmail");
   });
 
   it("rejects invalid ENCRYPTION_MASTER_KEY", () => {

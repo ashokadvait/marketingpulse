@@ -21,14 +21,33 @@ async function main() {
   const logger = createLogger("worker", env.LOG_LEVEL);
   const cipher = createSecretCipher(env.ENCRYPTION_MASTER_KEY);
   const integrationService = new IntegrationService(prisma, cipher, env.APP_URL);
-  const emailProvider = createEmailProvider({
-    provider: env.EMAIL_PROVIDER,
-    resendApiKey: env.RESEND_API_KEY,
-  });
+  const resolveEmailProvider = async (organizationId: string) => {
+    if (env.EMAIL_PROVIDER === "gmail") {
+      const gmail = await integrationService.getGmailSendContext(organizationId);
+      const fromEmail = gmail.accountEmail
+        ? `"${gmail.organizationName}" <${gmail.accountEmail}>`
+        : env.EMAIL_FROM;
+      return {
+        provider: createEmailProvider({
+          provider: "gmail",
+          gmailAccessToken: gmail.accessToken,
+          gmailFromEmail: fromEmail,
+        }),
+        fromEmail,
+      };
+    }
+    return {
+      provider: createEmailProvider({
+        provider: env.EMAIL_PROVIDER,
+        resendApiKey: env.RESEND_API_KEY,
+      }),
+      fromEmail: env.EMAIL_FROM,
+    };
+  };
 
   logger.info("Starting MarketingPulse worker process", {
     nodeEnv: env.NODE_ENV,
-    emailProvider: emailProvider.name,
+    emailProvider: env.EMAIL_PROVIDER,
   });
 
   await prisma.$queryRaw`SELECT 1`;
@@ -90,8 +109,7 @@ async function main() {
     async (job) => {
       await processEmailDelivery({
         db: prisma,
-        emailProvider,
-        emailFrom: env.EMAIL_FROM,
+        resolveEmailProvider,
         logger,
         reportRunId: job.data.reportRunId,
         recipient: job.data.recipient,

@@ -144,4 +144,3 @@ export class GoogleBusinessConnector implements MarketingConnector {
     return metrics;
   }
 }
-

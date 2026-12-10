@@ -8,6 +8,7 @@ import {
   generateOAuthState,
   generatePkcePair,
   getConnector,
+  GMAIL_SEND_SCOPE,
   refreshGoogleAccessToken,
   type ConnectorAuthContext,
   type GoogleOAuthConfig,
@@ -32,15 +33,15 @@ export class IntegrationService {
 
   async resolveGoogleOAuthConfig(): Promise<GoogleOAuthConfig> {
     const clientId =
-      (await this.settings.getSecret(PLATFORM_SETTING_KEYS.GOOGLE_OAUTH_CLIENT_ID)) ??
-      process.env.GOOGLE_CLIENT_ID;
+      process.env.GOOGLE_CLIENT_ID ||
+      (await this.settings.getSecret(PLATFORM_SETTING_KEYS.GOOGLE_OAUTH_CLIENT_ID));
     const clientSecret =
-      (await this.settings.getSecret(PLATFORM_SETTING_KEYS.GOOGLE_OAUTH_CLIENT_SECRET)) ??
-      process.env.GOOGLE_CLIENT_SECRET;
+      process.env.GOOGLE_CLIENT_SECRET ||
+      (await this.settings.getSecret(PLATFORM_SETTING_KEYS.GOOGLE_OAUTH_CLIENT_SECRET));
 
     if (!clientId || !clientSecret) {
       throw new ValidationError(
-        "Google OAuth Client ID and Client Secret are not configured. Set them in Platform Settings.",
+        "Google OAuth Client ID and Client Secret are not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env.",
       );
     }
 
@@ -53,8 +54,8 @@ export class IntegrationService {
 
   async resolveGoogleAdsDeveloperToken(): Promise<string | undefined> {
     return (
-      (await this.settings.getSecret(PLATFORM_SETTING_KEYS.GOOGLE_ADS_DEVELOPER_TOKEN)) ??
-      process.env.GOOGLE_ADS_DEVELOPER_TOKEN ??
+      process.env.GOOGLE_ADS_DEVELOPER_TOKEN ||
+      (await this.settings.getSecret(PLATFORM_SETTING_KEYS.GOOGLE_ADS_DEVELOPER_TOKEN)) ||
       undefined
     );
   }
@@ -244,6 +245,126 @@ export class IntegrationService {
       }
       throw err;
     }
+  }
+
+  /**
+   * Syncs the user's Better Auth Google login Account (refresh/access token + granted scopes)
+   * into each of their organizations' OAuthConnection records so logging in with Google
+   * immediately enables GA4, GSC, Ads, GBP, and Gmail Send with zero extra connection steps.
+   */
+  async syncFromUserGoogleAccount(userId: string, organizationIds: string[]): Promise<void> {
+    if (organizationIds.length === 0) return;
+
+    const [user, googleAccount] = await Promise.all([
+      this.db.user.findUnique({
+        where: { id: userId },
+        select: { email: true },
+      }),
+      this.db.account.findFirst({
+        where: { userId, providerId: "google" },
+        orderBy: { updatedAt: "desc" },
+      }),
+    ]);
+
+    if (!user || !googleAccount) return;
+
+    const grantedScopes = googleAccount.scope
+      ? googleAccount.scope
+          .split(/[\s,]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+
+    const encryptedAccessToken = googleAccount.accessToken
+      ? this.cipher.encrypt(googleAccount.accessToken)
+      : undefined;
+    const encryptedRefreshToken = googleAccount.refreshToken
+      ? this.cipher.encrypt(googleAccount.refreshToken)
+      : undefined;
+
+    for (const organizationId of organizationIds) {
+      const existing = await this.db.oAuthConnection.findFirst({
+        where: {
+          organizationId,
+          provider: "GOOGLE",
+          accountEmail: user.email,
+        },
+      });
+
+      if (existing) {
+        await this.db.oAuthConnection.update({
+          where: { id: existing.id },
+          data: {
+            ...(encryptedRefreshToken ? { encryptedRefreshToken } : {}),
+            ...(encryptedAccessToken ? { encryptedAccessToken } : {}),
+            ...(googleAccount.accessTokenExpiresAt
+              ? { accessTokenExpiresAt: googleAccount.accessTokenExpiresAt }
+              : {}),
+            ...(grantedScopes.length > 0 ? { grantedScopes } : {}),
+            status: "CONNECTED",
+            lastRefreshedAt: new Date(),
+            lastError: null,
+          },
+        });
+      } else if (encryptedRefreshToken) {
+        await this.db.oAuthConnection.create({
+          data: {
+            organizationId,
+            provider: "GOOGLE",
+            accountEmail: user.email,
+            encryptedRefreshToken,
+            encryptedAccessToken: encryptedAccessToken ?? null,
+            accessTokenExpiresAt: googleAccount.accessTokenExpiresAt ?? null,
+            grantedScopes,
+            status: "CONNECTED",
+            lastRefreshedAt: new Date(),
+          },
+        });
+      }
+    }
+  }
+
+  /**
+   * Resolves a fresh Google access token with gmail.send scope for an organization.
+   * Allows a single agency Google OAuth login to both fetch metrics and send reports.
+   */
+  async getGmailSendContext(organizationId: string): Promise<{
+    accessToken: string;
+    accountEmail: string | null;
+    organizationName: string;
+  }> {
+    const connections = await this.db.oAuthConnection.findMany({
+      where: {
+        organizationId,
+        provider: "GOOGLE",
+        status: "CONNECTED",
+      },
+      include: {
+        organization: { select: { name: true } },
+      },
+      orderBy: { connectedAt: "desc" },
+    });
+
+    if (connections.length === 0) {
+      throw new ValidationError(
+        "No connected Google account found. Connect your Google account in Integrations first.",
+      );
+    }
+
+    const withGmailScope = connections.find((c) => c.grantedScopes.includes(GMAIL_SEND_SCOPE));
+    if (!withGmailScope) {
+      const email = connections[0]!.accountEmail ?? "your Google account";
+      throw new ValidationError(
+        `Connected Google account (${email}) does not have Gmail send permission yet. Click 'Connect Google Account' in Integrations once to grant Gmail send access.`,
+      );
+    }
+
+    const auth = await this.getConnectorAuthContext(withGmailScope.id);
+    return {
+      accessToken: auth.accessToken,
+      accountEmail: withGmailScope.accountEmail,
+      organizationName: withGmailScope.organization.name,
+    };
   }
 
   async listOrganizationIntegrations(userId: string, organizationId: string) {

@@ -158,7 +158,8 @@ async function runReportPipelineInline(reportRunId: string, recipients?: string[
     prisma.reportRunTask.findMany({ where: { reportRunId: run.id } }),
   ]);
 
-  const theme = (run.template.theme as { primaryColor?: string; accentColor?: string } | null) ?? null;
+  const theme =
+    (run.template.theme as { primaryColor?: string; accentColor?: string } | null) ?? null;
   const viewModel = buildReportViewModel({
     organizationName: run.website.organization.name,
     websiteName: run.website.name,
@@ -226,17 +227,36 @@ async function runReportPipelineInline(reportRunId: string, recipients?: string[
 }
 
 async function sendEmailsInline(reportRunId: string, recipients: string[]) {
-  const { env } = getServices();
-  const emailProvider = createEmailProvider({
-    provider: env.EMAIL_PROVIDER,
-    resendApiKey: env.RESEND_API_KEY,
-  });
+  const { env, integrations } = getServices();
 
   const run = await prisma.reportRun.findUnique({
     where: { id: reportRunId },
-    include: { report: true, tasks: true },
+    include: {
+      report: true,
+      tasks: true,
+      website: { select: { organizationId: true } },
+    },
   });
   if (!run?.report) return;
+
+  let emailProvider;
+  let emailFrom = env.EMAIL_FROM;
+  if (env.EMAIL_PROVIDER === "gmail") {
+    const gmail = await integrations.getGmailSendContext(run.website.organizationId);
+    emailFrom = gmail.accountEmail
+      ? `"${gmail.organizationName}" <${gmail.accountEmail}>`
+      : env.EMAIL_FROM;
+    emailProvider = createEmailProvider({
+      provider: "gmail",
+      gmailAccessToken: gmail.accessToken,
+      gmailFromEmail: emailFrom,
+    });
+  } else {
+    emailProvider = createEmailProvider({
+      provider: env.EMAIL_PROVIDER,
+      resendApiKey: env.RESEND_API_KEY,
+    });
+  }
 
   for (const recipient of recipients) {
     const delivery = await prisma.emailDelivery.upsert({
@@ -244,16 +264,22 @@ async function sendEmailsInline(reportRunId: string, recipients: string[]) {
       create: { reportRunId, recipient, status: "PENDING", attemptCount: 0 },
       update: {},
     });
-    if (delivery.status === "SUBMITTED" || delivery.status === "DELIVERED") continue;
+    const isConsoleDryRun = delivery.providerMessageId?.startsWith("console_") ?? false;
+    if (
+      (delivery.status === "SUBMITTED" || delivery.status === "DELIVERED") &&
+      !(isConsoleDryRun && emailProvider.name !== "console")
+    ) {
+      continue;
+    }
 
     try {
       const result = await emailProvider.send({
-        from: env.EMAIL_FROM,
+        from: emailFrom,
         to: [recipient],
         subject: run.report.subject,
         html: run.report.htmlContent,
         text: run.report.textContent,
-        idempotencyKey: `${reportRunId}:${recipient}`,
+        idempotencyKey: `${reportRunId}:${recipient}:${delivery.attemptCount + 1}`,
       });
       await prisma.emailDelivery.update({
         where: { id: delivery.id },
@@ -281,9 +307,7 @@ async function sendEmailsInline(reportRunId: string, recipients: string[]) {
   const deliveries = await prisma.emailDelivery.findMany({ where: { reportRunId } });
   const anyFailed = deliveries.some((d) => d.status === "FAILED" || d.status === "BOUNCED");
   const anyTaskFailed = run.tasks.some((t) => t.status === "FAILED");
-  const anySucceeded = deliveries.some(
-    (d) => d.status === "SUBMITTED" || d.status === "DELIVERED",
-  );
+  const anySucceeded = deliveries.some((d) => d.status === "SUBMITTED" || d.status === "DELIVERED");
   await prisma.reportRun.update({
     where: { id: reportRunId },
     data: {
@@ -328,11 +352,12 @@ export async function enqueueEmailDeliveries(reportRunId: string, recipients: st
   const connection = createRedisConnection(env.REDIS_URL);
   const queue = createEmailDeliveryQueue(connection);
   try {
+    const ts = Date.now();
     for (const recipient of recipients) {
       await queue.add(
         "send-recipient",
         { reportRunId, recipient },
-        { jobId: `send-${reportRunId}-${recipient}` },
+        { jobId: `send-${reportRunId}-${recipient}-${ts}` },
       );
     }
   } finally {

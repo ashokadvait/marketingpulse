@@ -53,4 +53,3 @@ export interface MarketingConnector {
     options?: FetchMetricsOptions,
   ): Promise<NormalizedMetric[]>;
 }
-

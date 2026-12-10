@@ -10,15 +10,34 @@ export const GOOGLE_OAUTH_SCOPES: Record<ProviderType, string> = {
   GOOGLE_BUSINESS: "https://www.googleapis.com/auth/business.manage",
 };
 
+export const GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
+
 export const BASE_GOOGLE_IDENTITY_SCOPES = [
   "openid",
   "https://www.googleapis.com/auth/userinfo.email",
 ];
 
-export function buildScopesForProviders(providers: ProviderType[]): string[] {
+export const ALL_GOOGLE_SCOPES = [
+  "openid",
+  "email",
+  "profile",
+  GOOGLE_OAUTH_SCOPES.GA4,
+  GOOGLE_OAUTH_SCOPES.GSC,
+  GOOGLE_OAUTH_SCOPES.GOOGLE_ADS,
+  GOOGLE_OAUTH_SCOPES.GOOGLE_BUSINESS,
+  GMAIL_SEND_SCOPE,
+];
+
+export function buildScopesForProviders(
+  providers: ProviderType[],
+  options: { includeGmailSend?: boolean } = { includeGmailSend: true },
+): string[] {
   const unique = new Set<string>(BASE_GOOGLE_IDENTITY_SCOPES);
   for (const p of providers) {
     unique.add(GOOGLE_OAUTH_SCOPES[p]);
+  }
+  if (options.includeGmailSend !== false) {
+    unique.add(GMAIL_SEND_SCOPE);
   }
   return [...unique];
 }
@@ -142,4 +161,3 @@ export async function fetchGoogleAccountEmail(accessToken: string): Promise<stri
     return null;
   }
 }
-

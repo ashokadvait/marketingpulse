@@ -137,4 +137,3 @@ describe("buildReportViewModel", () => {
     expect(vm.warnings.some((w) => w.includes("GOOGLE_ADS"))).toBe(true);
   });
 });
-

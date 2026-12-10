@@ -362,4 +362,3 @@ export class ReportService {
     await this.db.reportSchedule.delete({ where: { id: existing.id } });
   }
 }
-

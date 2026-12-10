@@ -107,13 +107,19 @@ export async function fetchJsonWithRetry<T>(
 
 function extractGoogleErrorMessage(body: unknown): string {
   if (!body || typeof body !== "object") return "";
-  const record = body as Record<string, unknown>;
+  const record = (Array.isArray(body) ? body[0] : body) as Record<string, unknown> | undefined;
+  if (!record || typeof record !== "object") return "";
   if (typeof record.error_description === "string") return record.error_description;
   if (typeof record.error === "string") return record.error;
   if (record.error && typeof record.error === "object") {
     const nested = record.error as Record<string, unknown>;
-    if (typeof nested.message === "string") return nested.message;
+    const details = nested.details as Array<Record<string, unknown>> | undefined;
+    const innerErrors = details?.[0]?.errors as Array<Record<string, unknown>> | undefined;
+    const innerMsg = typeof innerErrors?.[0]?.message === "string" ? innerErrors[0].message : "";
+    if (typeof nested.message === "string") {
+      return innerMsg ? `${nested.message}: ${innerMsg}` : nested.message;
+    }
+    if (innerMsg) return innerMsg;
   }
   return "";
 }
-

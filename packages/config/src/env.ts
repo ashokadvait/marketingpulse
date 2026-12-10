@@ -19,7 +19,7 @@ export const serverEnvSchema = z.object({
 
   ENCRYPTION_MASTER_KEY: hexKeySchema,
 
-  EMAIL_PROVIDER: z.enum(["resend", "ses", "console"]).default("console"),
+  EMAIL_PROVIDER: z.enum(["gmail", "resend", "ses", "console"]).default("gmail"),
   EMAIL_FROM: z.string().email().default("reports@example.com"),
   RESEND_API_KEY: z.string().optional(),
   AWS_REGION: z.string().optional(),

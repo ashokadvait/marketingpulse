@@ -542,4 +542,3 @@ export function buildReportViewModel(params: {
     webReportUrl: params.webReportUrl,
   };
 }
-

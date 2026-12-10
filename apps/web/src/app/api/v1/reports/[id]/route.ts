@@ -23,4 +23,3 @@ export async function GET(req: NextRequest, context: RouteContext) {
     return handleApiError(err);
   }
 }
-

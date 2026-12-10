@@ -162,6 +162,22 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
   }, []);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get("tab") as TabKey | null;
+    if (tab && ["websites", "integrations", "reports", "schedules", "settings"].includes(tab)) {
+      setActiveTab(tab);
+    }
+    if (params.get("connected") === "1") {
+      const account = params.get("account");
+      setFeedback(
+        `Google account${account ? ` (${account})` : ""} connected with analytics & Gmail send permissions.`,
+      );
+    } else if (params.get("error")) {
+      setFeedback(`Google OAuth error: ${params.get("error")}`);
+    }
+  }, []);
+
+  useEffect(() => {
     if (activeOrgId) {
       void loadOrgData(activeOrgId);
     }
@@ -564,15 +580,15 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
                         Single Agency Google Account
                       </h2>
                       <p className="text-sm text-slate-500">
-                        Sign in once with your agency Google account to map GA4, Search Console,
-                        Google Ads, and Business Profile properties across all websites.
+                        Automatically synced from your Google sign-in. One login gives access to
+                        GA4, Search Console, Google Ads, Business Profile, and Gmail Send.
                       </p>
                     </div>
                     <a
                       href={`/api/v1/integrations/google/connect?organizationId=${encodeURIComponent(activeOrgId)}`}
                       className="rounded-lg bg-[#0d1821] px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
                     >
-                      Connect Google Account
+                      {connections.length > 0 ? "Re-authorize Google" : "Connect Google Account"}
                     </a>
                   </div>
 
@@ -600,7 +616,22 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
                             </p>
                             <p className="text-xs text-slate-500">
                               Status: <span className="font-medium">{conn.status}</span> •{" "}
-                              {conn.grantedScopes.length} scopes
+                              {conn.grantedScopes.length} scopes • Gmail Send:{" "}
+                              <span
+                                className={
+                                  conn.grantedScopes.includes(
+                                    "https://www.googleapis.com/auth/gmail.send",
+                                  )
+                                    ? "font-medium text-emerald-700"
+                                    : "font-medium text-amber-700"
+                                }
+                              >
+                                {conn.grantedScopes.includes(
+                                  "https://www.googleapis.com/auth/gmail.send",
+                                )
+                                  ? "Enabled"
+                                  : "Not granted (click Connect Google Account once to add)"}
+                              </span>
                             </p>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
@@ -631,6 +662,19 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
 
                         {discoveredResources.length > 0 && (
                           <div className="mt-4 space-y-2 border-t border-slate-100 pt-3">
+                            {discoverProvider === "GOOGLE_ADS" &&
+                              discoveredResources.every((r) =>
+                                r.name.startsWith("Google Ads Customer "),
+                              ) && (
+                                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                                  Google Ads returned customer IDs without names because your
+                                  Developer Token / GCP project currently has{" "}
+                                  <strong>Test Account</strong> access only (403 on live accounts).
+                                  Apply for <strong>Explorer or Basic Access</strong> in Google Ads
+                                  API Center (or use an already-approved OAuth Client + Developer
+                                  Token) to load account names and campaign metrics.
+                                </div>
+                              )}
                             <div className="flex items-center gap-2 text-xs">
                               <span className="text-slate-600">Attach to website:</span>
                               <select
@@ -795,6 +839,17 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
                                 {run.tasks.map((t) => `${t.provider}:${t.status}`).join(", ") ||
                                   "none"}
                               </p>
+                              {run.deliveries.length > 0 && (
+                                <p className="mt-0.5 text-xs text-slate-600">
+                                  Deliveries:{" "}
+                                  {run.deliveries
+                                    .map(
+                                      (d) =>
+                                        `${d.recipient} (${d.status}${d.error ? ` — ${d.error}` : ""})`,
+                                    )
+                                    .join(", ")}
+                                </p>
+                              )}
                             </div>
                             {run.report && (
                               <div className="flex flex-wrap items-center gap-2">
@@ -933,12 +988,10 @@ export function DashboardClient({ user, initialOrganizations }: Props) {
 
             {activeTab === "settings" && (
               <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-                <h2 className="text-lg font-semibold text-slate-900">
-                  Platform Settings (Encrypted in PostgreSQL)
-                </h2>
+                <h2 className="text-lg font-semibold text-slate-900">Platform Settings</h2>
                 <p className="mt-1 text-sm text-slate-500">
-                  Store your Google OAuth Client credentials and Google Ads Developer Token once
-                  here instead of putting GCP keys in `.env`. Values are encrypted with AES-256-GCM.
+                  Configure `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` directly in `.env` (or
+                  save optional encrypted overrides here).
                 </p>
 
                 {settingsStatus && (

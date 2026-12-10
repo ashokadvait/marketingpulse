@@ -205,4 +205,3 @@ export class Ga4Connector implements MarketingConnector {
     );
   }
 }
-

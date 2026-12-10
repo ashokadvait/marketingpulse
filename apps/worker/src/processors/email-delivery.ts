@@ -2,26 +2,54 @@ import type { Logger } from "@marketingpulse/config";
 import type { PrismaClient } from "@marketingpulse/database";
 import type { EmailProvider } from "@marketingpulse/email";
 
+async function recomputeRunStatus(db: PrismaClient, reportRunId: string, hasFailedTask: boolean) {
+  const deliveries = await db.emailDelivery.findMany({ where: { reportRunId } });
+  const pending = deliveries.some((d) => d.status === "PENDING");
+  if (!pending && deliveries.length > 0) {
+    const anyFailed = deliveries.some((d) => d.status === "FAILED" || d.status === "BOUNCED");
+    const anySucceeded = deliveries.some(
+      (d) => d.status === "SUBMITTED" || d.status === "DELIVERED",
+    );
+
+    const finalStatus = !anySucceeded ? "FAILED" : anyFailed || hasFailedTask ? "PARTIAL" : "SENT";
+    await db.reportRun.update({
+      where: { id: reportRunId },
+      data: { status: finalStatus, completedAt: new Date() },
+    });
+  }
+}
+
 export async function processEmailDelivery(params: {
   db: PrismaClient;
-  emailProvider: EmailProvider;
-  emailFrom: string;
+  resolveEmailProvider: (organizationId: string) => Promise<{
+    provider: EmailProvider;
+    fromEmail: string;
+  }>;
   logger: Logger;
   reportRunId: string;
   recipient: string;
 }): Promise<void> {
-  const { db, emailProvider, emailFrom, logger, reportRunId, recipient } = params;
+  const { db, resolveEmailProvider, logger, reportRunId, recipient } = params;
   const log = logger.child({ reportRunId, recipient });
 
   const run = await db.reportRun.findUnique({
     where: { id: reportRunId },
-    include: { report: true, tasks: true },
+    include: {
+      report: true,
+      tasks: true,
+      website: { select: { organizationId: true } },
+    },
   });
 
   if (!run?.report) {
     log.warn("Cannot send email: generated report missing");
     return;
   }
+
+  const hasFailedTask = run.tasks.some((t) => t.status === "FAILED");
+  const { provider: emailProvider, fromEmail: emailFrom } = await resolveEmailProvider(
+    run.website.organizationId,
+  );
 
   // Idempotent recipient delivery record
   const delivery = await db.emailDelivery.upsert({
@@ -35,9 +63,14 @@ export async function processEmailDelivery(params: {
     update: {},
   });
 
-  // Never duplicate an already submitted/delivered email
-  if (delivery.status === "SUBMITTED" || delivery.status === "DELIVERED") {
+  // Never duplicate a real submitted/delivered email (allow re-send if previous was only a local console dry-run)
+  const isConsoleDryRun = delivery.providerMessageId?.startsWith("console_") ?? false;
+  if (
+    (delivery.status === "SUBMITTED" || delivery.status === "DELIVERED") &&
+    !(isConsoleDryRun && emailProvider.name !== "console")
+  ) {
     log.info("Skipping duplicate email delivery", { status: delivery.status });
+    await recomputeRunStatus(db, reportRunId, hasFailedTask);
     return;
   }
 
@@ -48,7 +81,7 @@ export async function processEmailDelivery(params: {
       subject: run.report.subject,
       html: run.report.htmlContent,
       text: run.report.textContent,
-      idempotencyKey: `${reportRunId}:${recipient}`,
+      idempotencyKey: `${reportRunId}:${recipient}:${delivery.attemptCount + 1}`,
     });
 
     await db.emailDelivery.update({
@@ -76,25 +109,6 @@ export async function processEmailDelivery(params: {
     log.error("Email delivery failed", { error: msg });
     throw err;
   } finally {
-    // Recompute ReportRun terminal status once no deliveries remain PENDING
-    const deliveries = await db.emailDelivery.findMany({ where: { reportRunId } });
-    const pending = deliveries.some((d) => d.status === "PENDING");
-    if (!pending && deliveries.length > 0) {
-      const anyFailed = deliveries.some((d) => d.status === "FAILED" || d.status === "BOUNCED");
-      const anyTaskFailed = run.tasks.some((t) => t.status === "FAILED");
-      const anySucceeded = deliveries.some(
-        (d) => d.status === "SUBMITTED" || d.status === "DELIVERED",
-      );
-
-      const finalStatus = !anySucceeded
-        ? "FAILED"
-        : anyFailed || anyTaskFailed
-          ? "PARTIAL"
-          : "SENT";
-      await db.reportRun.update({
-        where: { id: reportRunId },
-        data: { status: finalStatus, completedAt: new Date() },
-      });
-    }
+    await recomputeRunStatus(db, reportRunId, hasFailedTask);
   }
 }

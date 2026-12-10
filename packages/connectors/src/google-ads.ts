@@ -293,4 +293,3 @@ export class GoogleAdsConnector implements MarketingConnector {
     return metrics;
   }
 }
-

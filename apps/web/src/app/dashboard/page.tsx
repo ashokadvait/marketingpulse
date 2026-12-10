@@ -1,9 +1,8 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { prisma } from "@marketingpulse/database";
-import { OrganizationService } from "@marketingpulse/domain";
 import { DashboardClient } from "@/components/dashboard-client";
 import { auth } from "@/lib/auth";
+import { getServices } from "@/lib/services";
 
 export const dynamic = "force-dynamic";
 
@@ -16,8 +15,15 @@ export default async function DashboardPage() {
     redirect("/login");
   }
 
-  const orgService = new OrganizationService(prisma);
+  const { organizations: orgService, integrations } = getServices();
   const organizations = await orgService.listForUser(session.user.id);
+
+  if (organizations.length > 0) {
+    await integrations.syncFromUserGoogleAccount(
+      session.user.id,
+      organizations.map((o) => o.id),
+    );
+  }
 
   return (
     <DashboardClient

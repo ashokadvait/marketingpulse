@@ -53,7 +53,10 @@ export function handleApiError(err: unknown, requestId = randomUUID()) {
         },
         requestId,
       },
-      { status: err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 502 },
+      {
+        status:
+          err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 502,
+      },
     );
   }
 

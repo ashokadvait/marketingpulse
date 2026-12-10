@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
       googleClientIdConfigured: hasClientId || Boolean(env.GOOGLE_CLIENT_ID),
       googleClientSecretConfigured: hasClientSecret || Boolean(env.GOOGLE_CLIENT_SECRET),
       googleAdsDeveloperTokenConfigured: hasAdsDevToken || Boolean(env.GOOGLE_ADS_DEVELOPER_TOKEN),
-      oauthRedirectUri: `${env.APP_URL.replace(/\/$/, "")}/api/v1/integrations/google/callback`,
+      oauthRedirectUri: `${env.APP_URL.replace(/\/$/, "")}/api/auth/callback/google`,
     });
   } catch (err) {
     return handleApiError(err);
@@ -94,4 +94,3 @@ export async function PUT(req: NextRequest) {
     return handleApiError(err);
   }
 }
-
